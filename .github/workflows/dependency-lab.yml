@@ -1,0 +1,67 @@
+name: Isolated dependency remediation lab
+on:
+  push:
+    branches: [security/dependency-lab-20261215]
+    paths: ['.github/workflows/dependency-lab.yml']
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CI: 'true'
+      npm_config_ignore_scripts: 'true'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Enable the repository-pinned package manager
+        run: |
+          corepack enable
+          pnpm --version
+          test "$(pnpm --version)" = 11.14.0
+      - name: Record baseline dependency audit
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/dependency-lab"
+          rc=0
+          pnpm audit --json > "$RUNNER_TEMP/dependency-lab/baseline-audit.json" || rc=$?
+          printf '%s\n' "$rc" > "$RUNNER_TEMP/dependency-lab/baseline-audit-exit.txt"
+      - name: Generate narrowly scoped candidate without lifecycle scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          p.dependencies.next = '16.3.8';
+          p.devDependencies['eslint-config-next'] = '16.3.8';
+          p.devDependencies.postcss = '8.5.23';
+          p.devDependencies.vitest = '4.1.11';
+          p.devDependencies['@vitest/coverage-v8'] = '4.1.11';
+          fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
+          JS
+          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
+          git diff --exit-code -- pnpm-workspace.yaml .npmrc
+          cp package.json pnpm-lock.yaml "$RUNNER_TEMP/dependency-lab/"
+          git diff --stat -- package.json pnpm-lock.yaml
+      - name: Record candidate dependency audit
+        shell: bash
+        run: |
+          rc=0
+          pnpm audit --json > "$RUNNER_TEMP/dependency-lab/candidate-audit.json" || rc=$?
+          printf '%s\n' "$rc" > "$RUNNER_TEMP/dependency-lab/candidate-audit-exit.txt"
+          echo "Candidate audit exit code: $rc (nonzero means remediation or audit troubleshooting still required)."
+          exit "$rc"
+      - name: Preserve reports and candidate files for review
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dependency-lab-review
+          path: ${{ runner.temp }}/dependency-lab/
+          if-no-files-found: warn
+          retention-days: 7
