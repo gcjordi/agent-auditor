@@ -15,3 +15,11 @@ engineStrict: true
 nodeVersion: 24.18.0
 savePrefix: ""
 strictPeerDependencies: true
+
+# Temporary security override for Prisma config; remove once upstream fixes its pin.
+overrides:
+  "@prisma/config@7.8.0>effect": "3.22.1"
+  "@prisma/config@7.8.0>deepmerge-ts": "8.0.2"
+  "prisma@7.8.0>mysql2": "3.24.4"
+  "@prisma/dev@0.24.3>@hono/node-server": "2.1.6"
+  "@prisma/dev@0.24.3>valibot": "1.4.2"
