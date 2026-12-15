@@ -21,7 +21,7 @@ const loopbackHost = z
   .trim()
   .toLowerCase()
   .refine((value) => value === "127.0.0.1" || value === "localhost" || value === "::1", {
-    message: "APP_HOST must identify a loopback interface.",
+    error: "APP_HOST must identify a loopback interface.",
   });
 
 const serverEnvironmentSchema = z
