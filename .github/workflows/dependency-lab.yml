@@ -1,81 +1,38 @@
-name: Isolated dependency remediation lab
+name: Transfer reviewed dependency candidate
 on:
   push:
     branches: [security/dependency-lab-20261215]
     paths: ['.github/workflows/dependency-lab.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
-  resolve:
+  transfer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      CI: 'true'
-      npm_config_ignore_scripts: 'true'
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Download exact audited artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Enable the repository-pinned package manager
-        run: |
-          corepack enable
-          pnpm --version
-          test "$(pnpm --version)" = 11.14.0
-      - name: Record baseline dependency audit
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/dependency-lab"
-          rc=0
-          pnpm audit --json > "$RUNNER_TEMP/dependency-lab/baseline-audit.json" || rc=$?
-          printf '%s\n' "$rc" > "$RUNNER_TEMP/dependency-lab/baseline-audit-exit.txt"
-      - name: Generate narrowly scoped candidate without lifecycle scripts
+          name: dependency-lab-review
+          run-id: 49525328351
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify and export only the three public dependency files
         shell: bash
         run: |
           set -euo pipefail
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-          p.dependencies.next = '16.4.5';
-          p.dependencies.zod = '4.6.6';
-          p.devDependencies['eslint-config-next'] = '16.4.5';
-          p.devDependencies.postcss = '8.5.23';
-          p.devDependencies.vitest = '4.1.12';
-          p.devDependencies['@vitest/coverage-v8'] = '4.1.12';
-          // Reproduce the third candidate's exact direct dependency pins.
-          p.dependencies['@prisma/client'] = '7.10.1';
-          p.dependencies['@prisma/adapter-better-sqlite3'] = '7.10.1';
-          p.devDependencies.prisma = '7.10.1';
-          p.devDependencies.tsx = '4.23.15';
-          p.devDependencies['typescript-eslint'] = '8.75.0';
-          fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
-          JS
-          # Apply only the scoped override; preserve all existing workspace policies.
-          cp pnpm-workspace.yaml "$RUNNER_TEMP/workspace-original.yaml"
-          if grep -q '^overrides:' pnpm-workspace.yaml; then exit 1; fi
-          printf '\n# Temporary security override for Prisma config; remove once upstream fixes its pin.\noverrides:\n  "@prisma/config@7.10.1>effect": "3.22.1"\n' >> pnpm-workspace.yaml
-          npm view effect@3.22.1 version --registry=https://registry.npmjs.org/
-          rm pnpm-lock.yaml
-          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
-          git diff --exit-code -- .npmrc
-          cmp -n "$(wc -c < "$RUNNER_TEMP/workspace-original.yaml")" "$RUNNER_TEMP/workspace-original.yaml" pnpm-workspace.yaml
-          cp package.json pnpm-lock.yaml pnpm-workspace.yaml "$RUNNER_TEMP/dependency-lab/"
-          git diff --stat -- package.json pnpm-lock.yaml pnpm-workspace.yaml
-      - name: Record candidate dependency audit
-        shell: bash
-        run: |
-          rc=0
-          pnpm audit --json > "$RUNNER_TEMP/dependency-lab/candidate-audit.json" || rc=$?
-          printf '%s\n' "$rc" > "$RUNNER_TEMP/dependency-lab/candidate-audit-exit.txt"
-          echo "Candidate audit exit code: $rc (nonzero means remediation or audit troubleshooting still required)."
-          exit "$rc"
-      - name: Preserve reports and candidate files for review
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: dependency-lab-review
-          path: ${{ runner.temp }}/dependency-lab/
-          if-no-files-found: warn
-          retention-days: 7
+          cd candidate
+          sha256sum --check <<'HASHES'
+          c1f731cd779ff547535695bd15202401b3241721def8a71baac28a07791a39e5  package.json
+          641b258b7c9a34db87bf3ad49c764ba20b3eb2eaeac27a7a0047eaccd6e4b413  pnpm-lock.yaml
+          8fce527ec98927c31767eead729652f9401ec791e2626b35aa1eae57ec9b3a06  pnpm-workspace.yaml
+          HASHES
+          python3 - <<'PY'
+          import base64
+          from pathlib import Path
+          for name in ('package.json','pnpm-lock.yaml','pnpm-workspace.yaml'):
+              payload = base64.b64encode(Path(name).read_bytes()).decode('ascii')
+              for i in range(0,len(payload),768):
+                  print(f'REVIEW_FILE {name} {i//768:05d} {payload[i:i+768]}')
+          PY
