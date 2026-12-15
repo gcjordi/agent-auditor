@@ -38,13 +38,22 @@ jobs:
           node --input-type=module <<'JS'
           import fs from 'node:fs';
           const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-          p.dependencies.next = '16.3.8';
-          p.devDependencies['eslint-config-next'] = '16.3.8';
+          p.dependencies.next = '16.4.5';
+          p.dependencies.zod = '4.6.6';
+          p.devDependencies['eslint-config-next'] = '16.4.5';
           p.devDependencies.postcss = '8.5.23';
-          p.devDependencies.vitest = '4.1.11';
-          p.devDependencies['@vitest/coverage-v8'] = '4.1.11';
+          p.devDependencies.vitest = '4.1.12';
+          p.devDependencies['@vitest/coverage-v8'] = '4.1.12';
           fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
           JS
+          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
+          git diff --exit-code -- pnpm-workspace.yaml .npmrc
+          cp package.json pnpm-lock.yaml "$RUNNER_TEMP/dependency-lab/"
+          git diff --stat -- package.json pnpm-lock.yaml
+          cp pnpm-lock.yaml "$RUNNER_TEMP/dependency-lab/incremental-lock.yaml"
+          # Re-resolve the exact direct pins and existing transitive ranges.
+          # The original lock is kept in Git; no configuration or source changes.
+          rm pnpm-lock.yaml
           pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
           git diff --exit-code -- pnpm-workspace.yaml .npmrc
           cp package.json pnpm-lock.yaml "$RUNNER_TEMP/dependency-lab/"
