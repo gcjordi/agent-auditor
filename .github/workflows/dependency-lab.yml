@@ -44,46 +44,25 @@ jobs:
           p.devDependencies.postcss = '8.5.23';
           p.devDependencies.vitest = '4.1.12';
           p.devDependencies['@vitest/coverage-v8'] = '4.1.12';
-          // Prefer updated parent packages within their existing major release.
-          // Only consider stable versions published at least seven days ago.
-          const { execFileSync } = await import('node:child_process');
-          const ageLimit = Date.now() - 7 * 86400000;
-          const stable = (name, major) => {
-            const times = JSON.parse(execFileSync('npm', ['view', name, 'time', '--json', '--registry=https://registry.npmjs.org/'], {encoding:'utf8', maxBuffer: 8*1024*1024}));
-            return Object.keys(times).filter(v => /^\d+\.\d+\.\d+$/.test(v) && Number(v.split('.')[0]) === major && Date.parse(times[v]) <= ageLimit);
-          };
-          const cmp = (a,b) => {
-            const x = a.split('.').map(Number), y = b.split('.').map(Number);
-            return x[0]-y[0] || x[1]-y[1] || x[2]-y[2];
-          };
-          const common = (names, major, floor) => {
-            const versions = names.map(name => new Set(stable(name,major)));
-            return [...versions[0]].filter(v=>cmp(v,floor)>=0 && versions.every(s=>s.has(v))).sort(cmp).at(-1) || floor;
-          };
-          const prisma = common(['prisma','@prisma/client','@prisma/adapter-better-sqlite3'],7,'7.8.0');
-          p.dependencies['@prisma/client'] = prisma;
-          p.dependencies['@prisma/adapter-better-sqlite3'] = prisma;
-          p.devDependencies.prisma = prisma;
-          p.devDependencies.tsx = common(['tsx'],4,'4.21.0');
-          p.devDependencies['typescript-eslint'] = common(['typescript-eslint'],8,'8.64.0');
-          const vitest = common(['vitest','@vitest/coverage-v8'],4,'4.1.12');
-          p.devDependencies.vitest = vitest;
-          p.devDependencies['@vitest/coverage-v8'] = vitest;
-          console.log(JSON.stringify({prisma,tsx:p.devDependencies.tsx,typescriptEslint:p.devDependencies['typescript-eslint'],vitest}));
+          // Reproduce the third candidate's exact direct dependency pins.
+          p.dependencies['@prisma/client'] = '7.10.1';
+          p.dependencies['@prisma/adapter-better-sqlite3'] = '7.10.1';
+          p.devDependencies.prisma = '7.10.1';
+          p.devDependencies.tsx = '4.23.15';
+          p.devDependencies['typescript-eslint'] = '8.75.0';
           fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
           JS
-          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
-          git diff --exit-code -- pnpm-workspace.yaml .npmrc
-          cp package.json pnpm-lock.yaml "$RUNNER_TEMP/dependency-lab/"
-          git diff --stat -- package.json pnpm-lock.yaml
-          cp pnpm-lock.yaml "$RUNNER_TEMP/dependency-lab/incremental-lock.yaml"
-          # Re-resolve the exact direct pins and existing transitive ranges.
-          # The original lock is kept in Git; no configuration or source changes.
+          # Apply only the scoped override; preserve all existing workspace policies.
+          cp pnpm-workspace.yaml "$RUNNER_TEMP/workspace-original.yaml"
+          if grep -q '^overrides:' pnpm-workspace.yaml; then exit 1; fi
+          printf '\n# Temporary security override for Prisma config; remove once upstream fixes its pin.\noverrides:\n  "@prisma/config@7.10.1>effect": "3.22.1"\n' >> pnpm-workspace.yaml
+          npm view effect@3.22.1 version --registry=https://registry.npmjs.org/
           rm pnpm-lock.yaml
           pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
-          git diff --exit-code -- pnpm-workspace.yaml .npmrc
-          cp package.json pnpm-lock.yaml "$RUNNER_TEMP/dependency-lab/"
-          git diff --stat -- package.json pnpm-lock.yaml
+          git diff --exit-code -- .npmrc
+          cmp -n "$(wc -c < "$RUNNER_TEMP/workspace-original.yaml")" "$RUNNER_TEMP/workspace-original.yaml" pnpm-workspace.yaml
+          cp package.json pnpm-lock.yaml pnpm-workspace.yaml "$RUNNER_TEMP/dependency-lab/"
+          git diff --stat -- package.json pnpm-lock.yaml pnpm-workspace.yaml
       - name: Record candidate dependency audit
         shell: bash
         run: |
