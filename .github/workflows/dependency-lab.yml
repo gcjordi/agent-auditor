@@ -1,4 +1,4 @@
-name: Dependency and license compatibility lab
+name: Scoped Prisma 7.8 security compatibility lab
 on:
   push:
     branches: [security/dependency-lab-20261215]
@@ -7,9 +7,9 @@ permissions:
   contents: read
   actions: read
 jobs:
-  compare:
+  resolve:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 10
     env:
       CI: 'true'
       npm_config_ignore_scripts: 'true'
@@ -22,74 +22,52 @@ jobs:
           node-version-file: .node-version
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: dependency-lab-review
-          run-id: 49525328351
+          name: license-compatible-candidates
+          run-id: 49526995393
           github-token: ${{ github.token }}
           path: reviewed
-      - name: Verify the zero-advisory candidate
+      - name: Verify the original Prisma version candidate
         shell: bash
         run: |
-          cd reviewed
+          cd reviewed/7.8.0
           sha256sum --check <<'HASHES'
-          c1f731cd779ff547535695bd15202401b3241721def8a71baac28a07791a39e5  package.json
-          641b258b7c9a34db87bf3ad49c764ba20b3eb2eaeac27a7a0047eaccd6e4b413  pnpm-lock.yaml
-          8fce527ec98927c31767eead729652f9401ec791e2626b35aa1eae57ec9b3a06  pnpm-workspace.yaml
+          83d1e67931ffeb60b4fc3e393803ec14e75f41150d7c169ba149921af948becc  package.json
+          61744aa62654c53271156850f927f79e070638c70c50bfd3c50b02afae9d329c  pnpm-lock.yaml
+          f930d3634224ecfd990e74d952435f4b0af0764c082a03ecc7a7ecc624fbcc39  pnpm-workspace.yaml
           HASHES
-      - name: Select up to three earlier stable Prisma versions
-        shell: bash
-        run: |
-          corepack enable
-          pnpm --version
-          test "$(pnpm --version)" = 11.14.0
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          import {execFileSync} from 'node:child_process';
-          const names=['prisma','@prisma/client','@prisma/adapter-better-sqlite3'];
-          const cutoff=Date.now()-7*86400000;
-          const all=names.map(n=>JSON.parse(execFileSync('npm',['view',n,'time','--json','--registry=https://registry.npmjs.org/'],{encoding:'utf8',maxBuffer:8*1024*1024})));
-          const versions=Object.keys(all[0]).filter(v=>/^7\.(8|9|10)\.\d+$/.test(v)&&v!=='7.10.1'&&Number(v.split('.')[1])<=10&&!(v.startsWith('7.10.')&&v!=='7.10.0')&&all.every(t=>Date.parse(t[v])<=cutoff)).sort((a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);return y[1]-x[1]||y[2]-x[2]});
-          const selected=[...new Map(versions.slice().reverse().map(v=>[v.split('.')[1],v])).values()].reverse();
-          fs.writeFileSync(process.env.RUNNER_TEMP+'/prisma-versions',selected.join('\n')+'\n');
-          console.log('Candidates: '+selected.join(', '));
-          if(!selected.length)process.exit(1);
-          JS
-      - name: Compare lockfiles without changing license policy or running install scripts
+      - name: Generate scoped security overrides without lifecycle scripts
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/license-lab"
-          while IFS= read -r version; do
-            [[ -n "$version" ]] || continue
-            export PRISMA_VERSION="$version"
-            out="$RUNNER_TEMP/license-lab/$version"
-            mkdir -p "$out"
-            cp reviewed/package.json reviewed/pnpm-lock.yaml reviewed/pnpm-workspace.yaml .
-            node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          const v=process.env.PRISMA_VERSION;
-          const p=JSON.parse(fs.readFileSync('package.json','utf8'));
-          p.dependencies['@prisma/client']=v;
-          p.dependencies['@prisma/adapter-better-sqlite3']=v;
-          p.devDependencies.prisma=v;
-          fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');
-          const w=fs.readFileSync('pnpm-workspace.yaml','utf8').replace('@prisma/config@7.10.1>effect','@prisma/config@'+v+'>effect');
-          fs.writeFileSync('pnpm-workspace.yaml',w);
-          JS
-            rc=0
-            pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile > "$out/resolve.log" 2>&1 || rc=$?
-            if [[ "$rc" != 0 ]]; then echo "$version resolution failed ($rc)"; continue; fi
-            cp package.json pnpm-lock.yaml pnpm-workspace.yaml "$out/"
-            audit=0
-            pnpm audit --json > "$out/audit.json" || audit=$?
-            rejected=0
-            if grep -Eq '^  [[:punct:]]?(@visx/vendor|elkjs)@' pnpm-lock.yaml; then rejected=1; fi
-            printf '%s audit_exit=%s previously_rejected_packages=%s\n' "$version" "$audit" "$rejected" | tee -a "$RUNNER_TEMP/license-lab/summary.txt"
-          done < "$RUNNER_TEMP/prisma-versions"
-          test -s "$RUNNER_TEMP/license-lab/summary.txt"
-      - name: Preserve candidate reports
+          mkdir -p "$RUNNER_TEMP/scoped-candidate"
+          cp reviewed/7.8.0/{package.json,pnpm-lock.yaml,pnpm-workspace.yaml} .
+          corepack enable
+          test "$(pnpm --version)" = 11.14.0
+          # Each override applies only to the original vulnerable parent.
+          # deepmerge-ts and node-server cross major boundaries; full CI required.
+          cat >> pnpm-workspace.yaml <<'YAML'
+            "@prisma/config@7.8.0>deepmerge-ts": "8.0.2"
+            "prisma@7.8.0>mysql2": "3.24.4"
+            "@prisma/dev@0.24.3>@hono/node-server": "2.1.3"
+            "@prisma/dev@0.24.3>valibot": "1.4.2"
+          YAML
+          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
+          cp package.json pnpm-lock.yaml pnpm-workspace.yaml "$RUNNER_TEMP/scoped-candidate/"
+          if grep -Eq '^  [[:punct:]]?(@visx/vendor|elkjs)@' pnpm-lock.yaml; then
+            echo '::error::Previously rejected packages remain'; exit 1
+          fi
+          echo 'Previously rejected packages absent from lockfile.'
+      - name: Audit the exact new lockfile
+        shell: bash
+        run: |
+          rc=0
+          pnpm audit --json > "$RUNNER_TEMP/scoped-candidate/audit.json" || rc=$?
+          node --input-type=module -e 'import fs from "node:fs";const a=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/scoped-candidate/audit.json"));console.log(JSON.stringify(a.metadata));for(const v of Object.values(a.advisories??{}))console.log(v.module_name,v.severity,v.patched_versions)'
+          exit "$rc"
+      - name: Preserve candidate and audit
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: license-compatible-candidates
-          path: ${{ runner.temp }}/license-lab/
+          name: scoped-prisma-candidate
+          path: ${{ runner.temp }}/scoped-candidate/
           retention-days: 7
