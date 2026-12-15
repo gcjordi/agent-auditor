@@ -1,4 +1,4 @@
-name: Transfer reviewed dependency candidate
+name: Dependency and license compatibility lab
 on:
   push:
     branches: [security/dependency-lab-20261215]
@@ -7,32 +7,89 @@ permissions:
   contents: read
   actions: read
 jobs:
-  transfer:
+  compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 12
+    env:
+      CI: 'true'
+      npm_config_ignore_scripts: 'true'
     steps:
-      - name: Download exact audited artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: dependency-lab-review
           run-id: 49525328351
           github-token: ${{ github.token }}
-          path: candidate
-      - name: Verify and export only the three public dependency files
+          path: reviewed
+      - name: Verify the zero-advisory candidate
         shell: bash
         run: |
-          set -euo pipefail
-          cd candidate
+          cd reviewed
           sha256sum --check <<'HASHES'
           c1f731cd779ff547535695bd15202401b3241721def8a71baac28a07791a39e5  package.json
           641b258b7c9a34db87bf3ad49c764ba20b3eb2eaeac27a7a0047eaccd6e4b413  pnpm-lock.yaml
           8fce527ec98927c31767eead729652f9401ec791e2626b35aa1eae57ec9b3a06  pnpm-workspace.yaml
           HASHES
-          python3 - <<'PY'
-          import base64
-          from pathlib import Path
-          for name in ('package.json','pnpm-lock.yaml','pnpm-workspace.yaml'):
-              payload = base64.b64encode(Path(name).read_bytes()).decode('ascii')
-              for i in range(0,len(payload),768):
-                  print(f'REVIEW_FILE {name} {i//768:05d} {payload[i:i+768]}')
-          PY
+      - name: Select up to three earlier stable Prisma versions
+        shell: bash
+        run: |
+          corepack enable
+          pnpm --version
+          test "$(pnpm --version)" = 11.14.0
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          const names=['prisma','@prisma/client','@prisma/adapter-better-sqlite3'];
+          const cutoff=Date.now()-7*86400000;
+          const all=names.map(n=>JSON.parse(execFileSync('npm',['view',n,'time','--json','--registry=https://registry.npmjs.org/'],{encoding:'utf8',maxBuffer:8*1024*1024})));
+          const versions=Object.keys(all[0]).filter(v=>/^7\.(8|9|10)\.\d+$/.test(v)&&v!=='7.10.1'&&Number(v.split('.')[1])<=10&&!(v.startsWith('7.10.')&&v!=='7.10.0')&&all.every(t=>Date.parse(t[v])<=cutoff)).sort((a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);return y[1]-x[1]||y[2]-x[2]});
+          const selected=[...new Map(versions.slice().reverse().map(v=>[v.split('.')[1],v])).values()].reverse();
+          fs.writeFileSync(process.env.RUNNER_TEMP+'/prisma-versions',selected.join('\n')+'\n');
+          console.log('Candidates: '+selected.join(', '));
+          if(!selected.length)process.exit(1);
+          JS
+      - name: Compare lockfiles without changing license policy or running install scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/license-lab"
+          while IFS= read -r version; do
+            [[ -n "$version" ]] || continue
+            export PRISMA_VERSION="$version"
+            out="$RUNNER_TEMP/license-lab/$version"
+            mkdir -p "$out"
+            cp reviewed/package.json reviewed/pnpm-lock.yaml reviewed/pnpm-workspace.yaml .
+            node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const v=process.env.PRISMA_VERSION;
+          const p=JSON.parse(fs.readFileSync('package.json','utf8'));
+          p.dependencies['@prisma/client']=v;
+          p.dependencies['@prisma/adapter-better-sqlite3']=v;
+          p.devDependencies.prisma=v;
+          fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');
+          const w=fs.readFileSync('pnpm-workspace.yaml','utf8').replace('@prisma/config@7.10.1>effect','@prisma/config@'+v+'>effect');
+          fs.writeFileSync('pnpm-workspace.yaml',w);
+          JS
+            rc=0
+            pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile > "$out/resolve.log" 2>&1 || rc=$?
+            if [[ "$rc" != 0 ]]; then echo "$version resolution failed ($rc)"; continue; fi
+            cp package.json pnpm-lock.yaml pnpm-workspace.yaml "$out/"
+            audit=0
+            pnpm audit --json > "$out/audit.json" || audit=$?
+            rejected=0
+            if grep -Eq '^  [[:punct:]]?(@visx/vendor|elkjs)@' pnpm-lock.yaml; then rejected=1; fi
+            printf '%s audit_exit=%s previously_rejected_packages=%s\n' "$version" "$audit" "$rejected" | tee -a "$RUNNER_TEMP/license-lab/summary.txt"
+          done < "$RUNNER_TEMP/prisma-versions"
+          test -s "$RUNNER_TEMP/license-lab/summary.txt"
+      - name: Preserve candidate reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: license-compatible-candidates
+          path: ${{ runner.temp }}/license-lab/
+          retention-days: 7
