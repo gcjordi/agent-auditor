@@ -1,4 +1,4 @@
-name: Scoped Prisma 7.8 security compatibility lab
+name: Transfer reviewed Prisma 7.8 candidate
 on:
   push:
     branches: [security/dependency-lab-20261215]
@@ -7,67 +7,32 @@ permissions:
   contents: read
   actions: read
 jobs:
-  resolve:
+  transfer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      CI: 'true'
-      npm_config_ignore_scripts: 'true'
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Download exact audited artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: license-compatible-candidates
-          run-id: 49526995393
+          name: scoped-prisma-candidate
+          run-id: 49527874919
           github-token: ${{ github.token }}
-          path: reviewed
-      - name: Verify the original Prisma version candidate
-        shell: bash
-        run: |
-          cd reviewed/7.8.0
-          sha256sum --check <<'HASHES'
-          83d1e67931ffeb60b4fc3e393803ec14e75f41150d7c169ba149921af948becc  package.json
-          61744aa62654c53271156850f927f79e070638c70c50bfd3c50b02afae9d329c  pnpm-lock.yaml
-          f930d3634224ecfd990e74d952435f4b0af0764c082a03ecc7a7ecc624fbcc39  pnpm-workspace.yaml
-          HASHES
-      - name: Generate scoped security overrides without lifecycle scripts
+          path: candidate
+      - name: Verify and export only the public dependency files
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/scoped-candidate"
-          cp reviewed/7.8.0/{package.json,pnpm-lock.yaml,pnpm-workspace.yaml} .
-          corepack enable
-          test "$(pnpm --version)" = 11.14.0
-          # Each override applies only to the original vulnerable parent.
-          # deepmerge-ts and node-server cross major boundaries; full CI required.
-          cat >> pnpm-workspace.yaml <<'YAML'
-            "@prisma/config@7.8.0>deepmerge-ts": "8.0.2"
-            "prisma@7.8.0>mysql2": "3.24.4"
-            "@prisma/dev@0.24.3>@hono/node-server": "2.1.6"
-            "@prisma/dev@0.24.3>valibot": "1.4.2"
-          YAML
-          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
-          cp package.json pnpm-lock.yaml pnpm-workspace.yaml "$RUNNER_TEMP/scoped-candidate/"
-          if grep -Eq '^  [[:punct:]]?(@visx/vendor|elkjs)@' pnpm-lock.yaml; then
-            echo '::error::Previously rejected packages remain'; exit 1
-          fi
-          echo 'Previously rejected packages absent from lockfile.'
-      - name: Audit the exact new lockfile
-        shell: bash
-        run: |
-          rc=0
-          pnpm audit --json > "$RUNNER_TEMP/scoped-candidate/audit.json" || rc=$?
-          node --input-type=module -e 'import fs from "node:fs";const a=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/scoped-candidate/audit.json"));console.log(JSON.stringify(a.metadata));for(const v of Object.values(a.advisories??{}))console.log(v.module_name,v.severity,v.patched_versions)'
-          exit "$rc"
-      - name: Preserve candidate and audit
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: scoped-prisma-candidate
-          path: ${{ runner.temp }}/scoped-candidate/
-          retention-days: 7
+          cd candidate
+          sha256sum --check <<'HASHES'
+          83d1e67931ffeb60b4fc3e393803ec14e75f41150d7c169ba149921af948becc  package.json
+          1d49f7b8199be28aec809cde303726d2c6728ef04539ce79b26c3a60560e9098  pnpm-lock.yaml
+          cbcb8461bf72417acf878e03e65a93832d36be5a5bf90f980f38f1e5b61cf4a1  pnpm-workspace.yaml
+          HASHES
+          python3 - <<'PY'
+          import base64
+          from pathlib import Path
+          for name in ('package.json','pnpm-lock.yaml','pnpm-workspace.yaml'):
+              payload = base64.b64encode(Path(name).read_bytes()).decode('ascii')
+              for i in range(0,len(payload),768):
+                  print(f'REVIEW_FILE {name} {i//768:05d} {payload[i:i+768]}')
+          PY
