@@ -15,3 +15,7 @@ engineStrict: true
 nodeVersion: 24.18.0
 savePrefix: ""
 strictPeerDependencies: true
+
+# Temporary security override for Prisma config; remove once upstream fixes its pin.
+overrides:
+  "@prisma/config@7.10.1>effect": "3.22.1"
